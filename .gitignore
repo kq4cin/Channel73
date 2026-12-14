@@ -1,0 +1,9 @@
+__pycache__/
+*.py[cod]
+*.tmp
+*.zip
+bulletin_data.json
+weather_cache.json
+.ch73-preview
+ch7.html
+ch7.vtx
