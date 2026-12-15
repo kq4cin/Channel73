@@ -18,7 +18,9 @@ END = b"\x1e" + b"\n"*23 + b"\x1bGEND OF BULLETIN - 73! DISCONNECTING.."
 RULE = b"\x1bV" + b"\x7f"*39
 HEADER = b"\x0c\x1bT\x1b]\x1bM\x1bC" + TITLE.center(40)[4:].encode() + b"\n"
 COLORS = ("black", "red", "green", "yellow", "blue", "magenta", "cyan", "white")
-OPTIONS = dict(background="blue", hold=10, step=2, limit=90, location="", zipcode="")
+OPTIONS = dict(background="blue", hold=10, step=2, limit=90, location="", zipcode="",
+               point="", county="", nearby={},
+               listen_address="0.0.0.0", live_port=8010, preview_port=8029, max_users=4)
 CACHE = "weather_cache.json"
 TEST_FLAG = ".ch73-preview"
 PREVIEW = object()
@@ -63,10 +65,32 @@ def validate(d):
     if not d["cards"] or not all(card_parts(c)[0].strip() for c in d["cards"]):
         raise ValueError("Provide at least one nonempty text card")
     for k, v in OPTIONS.items():
-        if type(d.setdefault(k, v)) is not type(v):
+        if type(d.setdefault(k, {} if k == "nearby" else v)) is not type(v):
             raise ValueError("Invalid " + k)
+    if len(d["nearby"]) > 12:
+        raise ValueError("Select up to 12 nearby counties")
+    if not all(isinstance(v, str) for v in d["nearby"].values()):
+        raise ValueError("Nearby county names must be text")
+    for code in list(d["nearby"]) + ([d["county"]] if d["county"] else []):
+        if not (isinstance(code, str) and len(code) == 6 and code.isascii() and
+                code[:2].isalpha() and code[2] == "C" and code[3:].isdigit()):
+            raise ValueError("Invalid county identifier")
+    if d["point"]:
+        lat, lon = map(float, d["point"].split(","))
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            raise ValueError("Invalid NWS point")
     if d["background"] not in COLORS:
         raise ValueError("Unknown background")
+    try:
+        socket.inet_pton(socket.AF_INET, d["listen_address"])
+    except (OSError, ValueError) as e:
+        raise ValueError("Enter a numeric IPv4 listening address") from e
+    if not all(1 <= d[k] <= 65535 for k in ("live_port", "preview_port")):
+        raise ValueError("Ports must be between 1 and 65535")
+    if d["live_port"] == d["preview_port"]:
+        raise ValueError("Live and preview ports must be different")
+    if not 1 <= d["max_users"] <= 32:
+        raise ValueError("Maximum users must be between 1 and 32")
     if not (5 <= d["limit"] <= 90 and 1 <= d["hold"] <= d["limit"]-2 and 1 <= d["step"] <= d["limit"]-2):
         raise ValueError("Session must be 5-90 seconds; hold and step must fit before the 2-second sign-off")
 
@@ -115,21 +139,13 @@ def cached(key):
     return {"key": list(key)}
 
 
-def program(d):
-    w = {} if d["manual"] else cached((d["station"], d["zone"]))
-    temp = clean(w.get("temp", d["temp"]))[:18]
-    alerts = [(msg, expiry) for msg, expiry in w.get("alerts", []) if expiry > time.time()]
-    if PREVIEW in d:
-        alerts.insert(0, ("TEST ONLY - SIMULATED WEATHER ALERT\n\n"
-                          "Channel 73 local display test.\n\n"
-                          "NOT AN ACTUAL WEATHER WARNING.\n"
-                          "No action required.\n\n*** END OF TEST ***", d[PREVIEW]))
-    ticker = clean("   *   ".join([a.splitlines()[0] for a, _ in alerts] + [d["ticker"]])).strip()
+def weather_key(d):
+    codes = sorted(set(d["nearby"]) | ({d["county"]} if d["county"] else set()))
+    return d["station"], d["zone"], d["point"], ",".join(codes)
+
+
+def pages(items):
     cards = []
-    items = [(msg, expiry, "red") for msg, expiry in alerts]
-    for card in d["cards"]:
-        body, color = card_parts(card)
-        items.append((body, 0, color or d["background"]))
     for body, expiry, color in items:
         lines = wrap(body)
         for i in range(0, len(lines), 17):
@@ -137,7 +153,44 @@ def program(d):
             top = (17-len(chunk))//2
             fg = "black" if color in ("green", "yellow", "cyan", "white") else "white"
             cards.append(([""]*top + chunk + [""]*(17-top-len(chunk)), expiry, color, fg))
-    return temp, ticker, cards
+    return cards
+
+
+def lineup(d):
+    w = {} if d["manual"] else cached(weather_key(d))
+    temp = clean(w.get("temp", d["temp"]))[:18]
+    now = time.time()
+    alerts = [a for a in w.get("alerts", []) if a["expiry"] > now]
+    if d.get(PREVIEW, 0) > now:
+        alerts.insert(0, dict(priority=True, expiry=d[PREVIEW],
+                              ticker="TEST ONLY - SIMULATED WEATHER ALERT",
+                              body="TEST ONLY - SIMULATED WEATHER ALERT\n\n"
+                                   "Channel 73 local display test.\n\n"
+                                   "NOT AN ACTUAL WEATHER WARNING.\n"
+                                   "No action required.\n\n*** END OF TEST ***"))
+    groups = [(a["priority"], a["expiry"], clean(a["ticker"]),
+               pages([(a["body"], a["expiry"], "red")])) for a in alerts]
+    regular = pages([(text, 0, color or d["background"])
+                     for text, color in map(card_parts, d["cards"])])
+    periods = [(end, clean(text)) for end, text in w.get("forecast", []) if end > now]
+    return temp, groups, regular, periods, clean(d["ticker"]).strip()
+
+
+def select_program(data):
+    temp, groups, regular, periods, custom = data
+    urgent = [g for g in groups if g[0]]
+    showing = urgent or groups
+    parts = [g[2] for g in showing]
+    cards = [card for g in showing for card in g[3]]
+    if not urgent:
+        parts.extend(text for _, text in periods[:4])
+        parts.append(custom)
+        cards.extend(regular)
+    return temp, "   *   ".join(filter(bool, parts)), cards
+
+
+def program(d):
+    return select_program(lineup(d))
 
 
 def status(temp):
@@ -182,35 +235,47 @@ def wait(conn, when):
             return False
 
 
-def schedule(d, ticker, cards):
-    hold, step = d["hold"], d["step"]
-    steps = (len(ticker)+5)//6
-    duration = max(hold*len(cards), steps*step)
-    for second in range(1, min(duration, d["limit"]-2)+1):
-        tick = second//step if second % step == 0 and second <= steps*step else 0
-        yield second, tick, min(second//hold, len(cards)-1)
+def cache_stamp():
+    try:
+        return os.stat(path(CACHE)).st_mtime_ns
+    except FileNotFoundError:
+        return 0
 
 
 def broadcast(conn, d, start):
+    stamp = cache_stamp()
     temp, ticker, cards = program(d)
     first = page(temp, ticker, cards)
     conn.sendall(first)
     used = len(first)
     last = status(temp)
-    index = 0
-    for second, tick, target in schedule(d, ticker, cards):
+    current = cards[0]
+    origin = 0
+    for second in range(1, d["limit"]-1):
         if not wait(conn, start+second):
             return
+        elapsed = second-origin
+        changed = False
+        new_stamp = cache_stamp() if not d["manual"] else stamp
+        if new_stamp != stamp or any(c[1] and c[1] <= time.time() for c in cards):
+            stamp = new_stamp
+            temp, text, new_cards = program(d)
+            if (ticker, cards) != (text, new_cards):
+                ticker, cards = text, new_cards
+                origin, elapsed, changed = second, 0, True
+        steps = (len(ticker)+5)//6
+        tick = elapsed//d["step"]
+        target = cards[min(elapsed//d["hold"], len(cards)-1)]
         now = status(temp)
         update = b""
         if now != last:
             update = b"\x1e\n\n" + now
             last = now
-        if tick:
+        if changed or (elapsed % d["step"] == 0 and tick <= steps):
             update += (b"" if update else b"\x1e\n\n\n") + ribbon(ticker, tick)
-        if target != index:
-            update += change(cards[index], cards[target])
-            index = target
+        if target != current:
+            update += change(current, target)
+            current = target
         # QtTermTCP replays the entire accumulated stream until user input.
         if used + len(update) + len(END) > 4000:
             print("Channel 73: Qt page limit reached; shorten the program", flush=True)
@@ -218,19 +283,18 @@ def broadcast(conn, d, start):
         if update:
             conn.sendall(update)
             used += len(update)
+        if elapsed >= max(d["hold"]*len(cards), steps*d["step"]):
+            break
     conn.sendall(END)
     wait(conn, min(start+d["limit"], time.monotonic()+2))
 
 
-slots = threading.BoundedSemaphore(4)
-
-
-def client(conn, start):
+def client(conn, start, slots, preview):
     try:
         with conn:
             conn.settimeout(2)
             d = load()
-            if conn.getsockname() == ("127.0.0.1", 8029):
+            if preview:
                 until = test_until()
                 if until > time.time():
                     d[PREVIEW] = until
@@ -252,7 +316,7 @@ def get_json(url):
     req = urllib.request.Request(url,
                                  headers={"User-Agent": "Channel73-Viewdata/1.0"})
     with urllib.request.urlopen(req, timeout=8) as response:
-        return json.loads(response.read(262144))
+        return json.loads(response.read(1048576))
 
 
 WEATHER_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, IndexError)
@@ -262,24 +326,67 @@ def poll(key):
     return refresh(key, True)
 
 
+def nws_time(value):
+    return datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def forecast(key, w):
+    route = w.get("grid")
+    if not route:
+        point = key[2]
+        if not point:
+            x, y = fetch("stations/" + key[0])["geometry"]["coordinates"][:2]
+            point = "%.4f,%.4f" % (y, x)
+        route = fetch("points/" + point)["properties"]["forecast"].split("api.weather.gov/")[1]
+    periods = []
+    for p in fetch(route)["properties"]["periods"][:6]:
+        end = nws_time(p["endTime"]).timestamp()
+        start = nws_time(p["startTime"])
+        label = start.strftime("%a") + (" high" if p["isDaytime"] else " night")
+        text = "%s %s%s %s" % (label, p["temperature"], p["temperatureUnit"], p["shortForecast"])
+        periods.append((end, text))
+    if not periods:
+        raise ValueError("No NWS forecast periods")
+    w.update(grid=route, forecast=periods, forecast_updated=time.time())
+
+
+def active_alerts(key):
+    zones = ",".join(filter(bool, (key[1], key[3])))
+    alerts = []
+    seen = set()
+    for feature in fetch("alerts/active?zone=" + zones)["features"]:
+        p = feature["properties"]
+        if p["status"] != "Actual" or p.get("messageType") == "Cancel":
+            continue
+        end = min(nws_time(p[field]) for field in ("expires", "ends") if p.get(field))
+        event = p["event"].upper()
+        areas = "; ".join(a.strip() for a in (p.get("areaDesc") or zones).split(";"))
+        identity = p.get("id") or (event, areas, end)
+        if end.timestamp() <= time.time() or identity in seen:
+            continue
+        seen.add(identity)
+        warning = "WARNING" in event
+        priority = warning or "WATCH" in event
+        rank = 0 if event == "TORNADO WARNING" else 1 if warning else 2 if priority else 3
+        until = end.astimezone().strftime("%a %H:%M %Z")
+        info = " ".join((p.get("instruction") or p.get("headline") or p.get("description") or "").split())
+        body = "%s\nUntil %s\n\n%s\n\n%s" % (event, until, areas, info[:260])
+        alerts.append(dict(priority=priority, rank=rank, expiry=end.timestamp(), body=body,
+                           ticker="%s: %s - until %s" % (event, areas, until)))
+    return sorted(alerts, key=lambda a: (a["rank"], a["expiry"]))
+
+
 def refresh(key, conditions):
     w = cached(key)
-    errors = [err for err in w.get("errors", []) if not conditions and err.startswith("Observation:")]
+    errors = [err for err in w.get("errors", []) if not conditions and not err.startswith("Alerts:")]
     try:
-        alerts = []
-        for feature in fetch("alerts/active?zone=" + key[1])["features"]:
-            p = feature["properties"]
-            if p["status"] != "Actual":
-                continue
-            until = p.get("ends") or p["expires"]
-            expiry = datetime.datetime.fromisoformat(until.replace("Z", "+00:00")).timestamp()
-            alerts.append((p["event"] + "\n\n" + (p.get("headline") or "") +
-                           "\n\n" + (p.get("instruction") or p.get("description") or "")[:260], expiry))
-        w["alerts"] = alerts
+        w["alerts"] = active_alerts(key)
         w["alerts_updated"] = time.time()
     except WEATHER_ERRORS as e:
         errors.append("Alerts: " + str(e))
     if conditions:
+        w.update(errors=errors, checked=time.time())
+        write(CACHE, json.dumps(w).encode())
         try:
             p = fetch("stations/%s/observations/latest" % key[0])["properties"]
             w["temp"] = "%dF %s" % (round(p["temperature"]["value"]*1.8+32), p["textDescription"])
@@ -287,9 +394,14 @@ def refresh(key, conditions):
             w["conditions_updated"] = time.time()
         except WEATHER_ERRORS as e:
             errors.append("Observation: " + str(e))
+        try:
+            forecast(key, w)
+        except WEATHER_ERRORS as e:
+            w.pop("grid", None)
+            errors.append("Forecast: " + str(e))
     w["errors"] = errors
     w["checked"] = time.time()
-    w["updated"] = max(w.get(k, 0) for k in ("updated", "alerts_updated", "conditions_updated"))
+    w["updated"] = max(w.get(k, 0) for k in ("updated", "alerts_updated", "conditions_updated", "forecast_updated"))
     write(CACHE, json.dumps(w).encode())
     return w
 
@@ -303,16 +415,25 @@ span{display:inline-block;transform:scaleY(1.8)}
 #clock{color:yellow}article{background:blue;border-block:1em solid cyan;height:17em;padding-left:4ch}
 </style><main><header><span>BOARD_TITLE</span></header><div id="clock"></div><div id="strip"></div><article></article></main>
 <script>
-const [temp,ticker,cards,hold,step]=DATASET,board=document.querySelector('article'),start=Date.now();
+const [temp,groups,regular,periods,custom,hold,step]=DATASET,board=document.querySelector('article');
+let start=Date.now(),previous=null;
 function show(){
  let d=new Date(),t=(d-start)/1000,h=d.getHours(),pad=n=>('0'+n).slice(-2);
  document.getElementById('clock').textContent=' '+d.toDateString().slice(0,10)+'  '+pad(h%12||12)+':'+pad(d.getMinutes())+(h<12?' AM ':' PM ')+temp;
- let active=cards.filter(c=>!c[1]||c[1]*1000>d);
+ let live=groups.filter(a=>a[1]*1000>d),urgent=live.filter(a=>a[0]);
+ let showing=urgent.length?urgent:live,active=[],parts=[];
+ for(let a of showing){active.push(...a[3]);parts.push(a[2])}
+ if(!urgent.length){
+  active.push(...regular);
+  parts.push(...periods.filter(p=>p[0]*1000>d).slice(0,4).map(p=>p[1]),custom);
+ }
+ let text=parts.filter(Boolean).join('   *   ');
+ if(previous!==text){previous=text;start=+d;t=0}
  let [lines,expiry,bg,fg]=active[Math.floor(t/hold)%active.length];
  board.style.background=bg==='green'?'lime':bg;
  board.style.color=fg;
  board.textContent=lines.map(s=>s||' ').join('\n');
- let text=ticker,offset=6*(Math.floor(t/step)%(Math.ceil(text.length/6)+1));
+ let offset=6*(Math.floor(t/step)%(Math.ceil(text.length/6)+1));
  document.getElementById('strip').textContent=' '+text.slice(offset,offset+39);
 }
 show();setInterval(show,1000);
@@ -321,8 +442,8 @@ document.onclick=()=>document.documentElement.requestFullscreen();
 
 
 def export(d):
-    data = program(d)
-    write("ch7.vtx", page(*data))
+    data = lineup(d)
+    write("ch7.vtx", page(*select_program(data)))
     payload = json.dumps(data + (d["hold"], d["step"]), separators=(",", ":")).replace("<", "\\u003c")
     write("ch7.html", TV.replace("BOARD_TITLE", TITLE).replace("DATASET", payload).encode())
 
@@ -330,8 +451,11 @@ def export(d):
 def serve():
     if not os.path.exists(path(DATA)):
         save(DEFAULT)
-    listeners = []
-    for host, port in [("0.0.0.0", 8010), ("127.0.0.1", 8029)]:
+    settings = load()
+    slots = threading.BoundedSemaphore(settings["max_users"])
+    listeners = {}
+    for host, port, preview in [(settings["listen_address"], settings["live_port"], False),
+                                ("127.0.0.1", settings["preview_port"], True)]:
         s = socket.socket()
         if os.name != "nt":
             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -339,13 +463,14 @@ def serve():
             s.bind((host, port))
         except OSError as e:
             s.close()
-            if port == 8010:
-                raise
-            print("Preview unavailable:", e)
+            if not preview:
+                raise OSError("Cannot bind live listener %s:%d: %s" % (host, port, e)) from e
+            print("Preview unavailable on 127.0.0.1:%d:" % port, e, flush=True)
             continue
-        s.listen(4)
-        listeners.append(s)
-        print("Channel 73 listening on %s:%d" % (host, port), flush=True)
+        s.listen(settings["max_users"])
+        listeners[s] = preview
+        print("Channel 73 %s listening on %s:%d" %
+              ("preview" if preview else "live", host, port), flush=True)
     state = key = None
     worker = None
     due = conditions_due = check = 0
@@ -356,7 +481,7 @@ def serve():
                 stamp = os.stat(path(DATA)).st_mtime_ns
                 if not state or stamp != state[0]:
                     d = load()
-                wanted = None if d["manual"] else (d["station"], d["zone"])
+                wanted = None if d["manual"] else weather_key(d)
                 if wanted != key:
                     key, due, conditions_due = wanted, 0, 0
                 now = time.monotonic()
@@ -367,19 +492,21 @@ def serve():
                     if conditions:
                         conditions_due = now + OBS_INTERVAL
                     due = min(now + ALERT_INTERVAL, conditions_due)
-                cache_stamp = os.stat(path(CACHE)).st_mtime_ns if key and os.path.exists(path(CACHE)) else 0
-                if not state or state[:2] != (stamp, cache_stamp):
+                version = cache_stamp() if key else 0
+                if not state or state[:2] != (stamp, version):
                     w = cached(key) if key else {}
-                current = (stamp, cache_stamp, sum(exp > time.time() for _, exp in w.get("alerts", [])))
+                current = (stamp, version, sum(a["expiry"] > time.time() for a in w.get("alerts", [])),
+                           sum(end > time.time() for end, _ in w.get("forecast", [])))
                 if state != current:
                     export(d)
                     state = current
             except (OSError, ValueError) as e:
                 print("Channel 73:", e, flush=True)
-        for server in select.select(listeners, [], [], max(0, check-time.monotonic()))[0]:
+        for server in select.select(list(listeners), [], [], max(0, check-time.monotonic()))[0]:
             conn, _ = server.accept()
             if slots.acquire(False):
-                threading.Thread(target=client, args=(conn, time.monotonic()), daemon=True).start()
+                args = (conn, time.monotonic(), slots, listeners[server])
+                threading.Thread(target=client, args=args, daemon=True).start()
             else:
                 conn.close()
 

@@ -3,8 +3,11 @@ Run python3 ch7_bulletin.py, then python3 admin_cli.py in a second terminal.
 On Windows use python instead of python3. Keep both scripts together. When
 upgrading, preserve your existing bulletin_data.json. No pip packages needed.
 
-The editor saves immediately. Reconnect to see edits on TCP port 8010 or
-local preview port 8029. Reopen ch7.html after edits. ch7.vtx is page one.
+Broadcast edits save immediately. Default ports: live 8010, local preview 8029.
+Main menu 10: edit IPv4 address, live port, local preview port, maximum
+users and timeout. Choose 0 to save or Q to cancel. Restart after changing
+options 1-4. For live 8029 set preview to 8030 before saving.
+Reopen ch7.html after edits. ch7.vtx is page one.
 Use 2 to paste a card; finish with a single period on its own line. Use
 3 to replace text, 5 to move a card, 6 for the ticker and 9 for text preview.
 
@@ -18,12 +21,16 @@ the editor's Qt buffer warning, especially when alternating several colors.
 ZIP/city lookup contacts Zippopotam.us; NWS receives coordinates and
 supplies a forecast zone and nearby stations. Postal centers are approximate.
 Confirm the proposed settings. 7 > 5/6 sets station/zone directly.
+Reselect your location after upgrading to save the county and forecast point.
+7 > 11 adds/removes nearby counties by state and name. Up to 12 supported.
 7 > 1 toggles automatic weather. 7 > 8 refreshes even in manual mode;
 7 > 9 checks connectivity. Manual mode never polls in the background.
 7 > 10 starts or stops a five-minute simulated alert for new connections
-to 127.0.0.1:8029 only. Works offline; reconnect to see changes.
-It never goes to port 8010 or TV exports.
+to the local preview only. Works offline; reconnect to see changes.
+It never goes to the live listener or TV exports.
 In automatic mode the server checks alerts every 60 seconds and conditions
-every 15 minutes. New connections use the latest data. Check the observation
+and forecasts every 15 minutes. Four NWS day/night periods precede the
+custom ticker. Warnings and watches replace both cards and ticker until
+cleared or expired. Main menu 9 shows the full ticker. Check the observation
 time: cached observations can be stale when offline. Missing observations
 use the manual fallback (7 > 7). This is not an emergency warning service.

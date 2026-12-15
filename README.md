@@ -25,7 +25,7 @@ Keep the scripts together in a writable directory.
 
 ### Connect a viewer
 
-| Listener | Use |
+| Default listener | Use |
 | --- | --- |
 | `127.0.0.1:8029` | Local QtTermTCP preview on the server computer |
 | `0.0.0.0:8010` | Live TCP service on all IPv4 interfaces. Connect to the server's LAN or AREDN address on port 8010. |
@@ -45,7 +45,7 @@ two seconds. Press Ctrl+C in the server terminal to stop the service.
 ## Edit the broadcast
 
 In a second terminal or SSH session, run `python3 admin_cli.py` from the same
-directory. Changes save immediately and appear on the next connection.
+directory. Broadcast edits save immediately. Network settings have their own save step.
 
 | Menu | Action |
 | --- | --- |
@@ -54,6 +54,7 @@ directory. Changes save immediately and appear on the next connection.
 | 7 | Configure weather, refresh data, or test an alert |
 | 8 | Change default or individual card colors and broadcast timing |
 | 9 | Preview the text layout |
+| 10 | Configure network listeners, user limit and session timeout |
 | 0 | Exit the editor without stopping the server |
 
 To add a card, choose **2** and paste text like this, including the final
@@ -73,6 +74,19 @@ override. The editor offers eight colors and the server chooses contrasting
 text. Changing backgrounds redraws the entire panel; if the editor warns
 about the QtTermTCP buffer, shorten the program or use fewer color changes.
 
+## Network settings
+
+Choose **10** from the main menu. To use port 8029 from another computer,
+set **1** to `0.0.0.0` (all interfaces) or the Pi's own IPv4 address,
+**2** to `8029` and **3** to `8030`. Choose **0** to save both ports together
+or **Q** to discard changes. Restart the server, then connect to the Pi's
+IP address on port `8029`. Preview stays local to `127.0.0.1` on its own port.
+
+Option **4** limits concurrent users across both listeners (1-32, default 4).
+Restart after changing options 1-4. Option **5** sets the same session limit
+as **8 > 5** (5-90 seconds, including sign-off) and applies to new connections.
+Existing settings files retain the original defaults until edited.
+
 ## Optional US weather
 
 Manual mode is the default. **Verify both the observation station and alert
@@ -87,16 +101,33 @@ zone before enabling automatic weather.** The example values `KCSV` and
 3. Set fallback text under **7 > 7**. Check the observation timestamp if
    the network goes offline: cached conditions may be stale.
 
+4. Choose **7 > 11** to add or remove nearby counties (up to 12). Enter a
+   state abbreviation and part of the county name, then select the match.
+   These selections persist when you move; review them after a location change.
+   Choose **9** from the main menu to see the full ticker and cards.
+
+When upgrading, reselect the ZIP, city or coordinates once to store the
+forecast point and county. Older and manually entered configurations use
+the observation station for forecasts and the configured forecast zone for
+alerts. Add county codes via the menu for county-based coverage.
+
 Postal lookups use [Zippopotam.us](https://www.zippopotam.us/). Coordinates
 and weather requests go to the [National Weather Service](https://www.weather.gov/documentation/services-web-api).
-Automatic mode checks active alerts every 60 seconds and observations every
-15 minutes. Alert summaries appear first on red cards, with event names in
-the ticker. Reconnect to see updates. Information can be delayed, abbreviated,
+Automatic mode checks active alerts every 60 seconds and updates observations
+and the two-day forecast every 15 minutes. The next four available NWS day/night
+periods precede the custom ticker. All active warnings and watches for a
+monitored zone or county replace regular cards and ticker text. Tornado
+warnings come first. Red cards and the ticker show NWS affected areas and
+the bulletin expiration in the server's time zone. Advisories do not take over.
+Regular programming returns after the last watch or warning expires or clears.
+Open TCP sessions check the local cache each second, within the original time
+and byte limits. Reopen the HTML export to receive newly issued alerts.
+Information can be delayed, abbreviated,
 or missing; **do not rely on Channel 73 for emergency warnings**.
 
-**Offline test:** Choose **7 > 10** and connect to `127.0.0.1:8029` within
+**Offline test:** Choose **7 > 10** and connect to the local preview (default `127.0.0.1:8029`) within
 five minutes. Choose the same option to stop the test early. Simulated alerts
-do not appear on port 8010 or in the TV exports.
+do not appear on the live listener or in the TV exports.
 
 ## Files and updates
 
