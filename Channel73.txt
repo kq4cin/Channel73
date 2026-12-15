@@ -30,7 +30,10 @@ to the local preview only. Works offline; reconnect to see changes.
 It never goes to the live listener or TV exports.
 In automatic mode the server checks alerts every 60 seconds and conditions
 and forecasts every 15 minutes. Four NWS day/night periods precede the
-custom ticker. Warnings and watches replace both cards and ticker until
+custom ticker, labeled with the selected location or station. The ticker
+appears between the clock and conditions, which alternate with wind when
+available. The clock displays hours and minutes, updating on the minute.
+Warnings and watches replace both cards and ticker until
 cleared or expired. Main menu 9 shows the full ticker. Check the observation
 time: cached observations can be stale when offline. Missing observations
 use the manual fallback (7 > 7). This is not an emergency warning service.

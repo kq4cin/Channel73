@@ -96,7 +96,7 @@ def summary(d):
     w = ch.cached(ch.weather_key(d))
     print("\n" + ch.TITLE, "|", "MANUAL" if d["manual"] else "NWS")
     print(d["location"] or "Custom station/zone", d["zipcode"], "|", d["station"], d["zone"])
-    print("On air:", ch.program(d)[0], "| Manual fallback:", d["temp"])
+    print("On air:", " / ".join(ch.program(d)[0]), "| Manual fallback:", d["temp"])
     if w.get("checked"):
         errors = w["errors"]
         print("Last NWS check:", time.ctime(w["checked"]), "ERRORS" if errors else "OK")
@@ -226,7 +226,8 @@ def preview(d):
         print("Page %d/%d | %s on %s" % (i, len(cards), fg, bg))
         print(ch.TITLE.center(40))
         print(" " + ch.status(temp)[2:].decode())
-        print(" " + ticker[:39], "="*40, sep="\n")
+        print(" " + ticker[:39])
+        print(" " + ch.conditions(temp, 0)[2:].decode(), "="*40, sep="\n")
         for line in lines:
             print("    " + line.ljust(36))
         print("="*40)

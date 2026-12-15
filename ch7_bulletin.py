@@ -158,7 +158,9 @@ def pages(items):
 
 def lineup(d):
     w = {} if d["manual"] else cached(weather_key(d))
-    temp = clean(w.get("temp", d["temp"]))[:18]
+    weather = [clean(w.get("temp", d["temp"]))[:39]]
+    if w.get("wind"):
+        weather.append(clean(w["wind"])[:39])
     now = time.time()
     alerts = [a for a in w.get("alerts", []) if a["expiry"] > now]
     if d.get(PREVIEW, 0) > now:
@@ -172,8 +174,10 @@ def lineup(d):
                pages([(a["body"], a["expiry"], "red")])) for a in alerts]
     regular = pages([(text, 0, color or d["background"])
                      for text, color in map(card_parts, d["cards"])])
-    periods = [(end, clean(text)) for end, text in w.get("forecast", []) if end > now]
-    return temp, groups, regular, periods, clean(d["ticker"]).strip()
+    location = clean(d["location"] or ("station " + d["station"])).strip()
+    periods = [(end, location + " forecast for " + clean(text))
+               for end, text in w.get("forecast", []) if end > now]
+    return weather, groups, regular, periods, clean(d["ticker"]).strip()
 
 
 def select_program(data):
@@ -194,8 +198,13 @@ def program(d):
 
 
 def status(temp):
-    clock = time.strftime("%a %b %d  %I:%M %p")
-    return b"\x1bC" + (clock + " " + temp)[:39].ljust(39).encode()
+    date = time.strftime("%a %b %d").upper()
+    clock = time.strftime("%I:%M %p").lstrip("0")
+    return b"\x1bC" + (date + clock.rjust(39-len(date))).encode()
+
+
+def conditions(weather, elapsed):
+    return b"\x1bG" + weather[(elapsed//10) % len(weather)].center(39).encode()
 
 
 def ribbon(ticker, tick):
@@ -211,7 +220,7 @@ def panel(card):
 
 def page(temp, ticker, cards):
     # Each ESC pair takes one cell. Cell 40 advances to the next row.
-    return HEADER + status(temp) + ribbon(ticker, 0) + RULE + b"".join(panel(cards[0])) + RULE
+    return HEADER + status(temp) + ribbon(ticker, 0) + conditions(temp, 0) + b"".join(panel(cards[0])) + RULE
 
 
 def change(old, new):
@@ -249,6 +258,7 @@ def broadcast(conn, d, start):
     conn.sendall(first)
     used = len(first)
     last = status(temp)
+    last_conditions = conditions(temp, 0)
     current = cards[0]
     origin = 0
     for second in range(1, d["limit"]-1):
@@ -271,8 +281,12 @@ def broadcast(conn, d, start):
         if now != last:
             update = b"\x1e\n\n" + now
             last = now
+        current_conditions = conditions(temp, elapsed)
+        if current_conditions != last_conditions:
+            update += b"\x1e\n\n\n\n" + current_conditions
+            last_conditions = current_conditions
         if changed or (elapsed % d["step"] == 0 and tick <= steps):
-            update += (b"" if update else b"\x1e\n\n\n") + ribbon(ticker, tick)
+            update += b"\x1e\n\n\n" + ribbon(ticker, tick)
         if target != current:
             update += change(current, target)
             current = target
@@ -342,8 +356,8 @@ def forecast(key, w):
     for p in fetch(route)["properties"]["periods"][:6]:
         end = nws_time(p["endTime"]).timestamp()
         start = nws_time(p["startTime"])
-        label = start.strftime("%a") + (" high" if p["isDaytime"] else " night")
-        text = "%s %s%s %s" % (label, p["temperature"], p["temperatureUnit"], p["shortForecast"])
+        label = p.get("name") or start.strftime("%a")
+        text = "%s: %s%s %s" % (label, p["temperature"], p["temperatureUnit"], p["shortForecast"])
         periods.append((end, text))
     if not periods:
         raise ValueError("No NWS forecast periods")
@@ -376,6 +390,25 @@ def active_alerts(key):
     return sorted(alerts, key=lambda a: (a["rank"], a["expiry"]))
 
 
+def wind_text(properties):
+    wind = properties.get("windSpeed") or {}
+    speed = wind.get("value")
+    if speed is None:
+        return ""
+    factors = {"wmoUnit:km_h-1": 0.621371, "wmoUnit:m_s-1": 2.23694,
+               "wmoUnit:mi_h-1": 1}
+    unit = wind.get("unitCode")
+    if unit not in factors:
+        raise ValueError("Unsupported wind speed unit: " + str(unit))
+    mph = round(speed * factors[unit])
+    if mph == 0:
+        return "WIND CALM"
+    direction = (properties.get("windDirection") or {}).get("value")
+    compass = ("N", "NE", "E", "SE", "S", "SW", "W", "NW")
+    bearing = compass[int((direction % 360 + 22.5) // 45) % 8] + " " if direction is not None else ""
+    return "WIND %s%d MPH" % (bearing, mph)
+
+
 def refresh(key, conditions):
     w = cached(key)
     errors = [err for err in w.get("errors", []) if not conditions and not err.startswith("Alerts:")]
@@ -392,6 +425,13 @@ def refresh(key, conditions):
             w["temp"] = "%dF %s" % (round(p["temperature"]["value"]*1.8+32), p["textDescription"])
             w["observed"] = p.get("timestamp", "")
             w["conditions_updated"] = time.time()
+            w.pop("wind", None)
+            try:
+                wind = wind_text(p)
+                if wind:
+                    w["wind"] = wind
+            except WEATHER_ERRORS as e:
+                errors.append("Observation wind: " + str(e))
         except WEATHER_ERRORS as e:
             errors.append("Observation: " + str(e))
         try:
@@ -411,15 +451,19 @@ TV = r"""<!doctype html><meta charset=utf-8><title>Channel 73 Bulletin Board</ti
 body{margin:0;background:black;color:white;display:grid;height:100vh;place-items:center}
 main{font:bold min(4vw,3.8vh) / 1 monospace;width:40ch;white-space:pre;overflow:hidden}
 header{background:blue;text-align:center;color:yellow;line-height:2}
-span{display:inline-block;transform:scaleY(1.8)}
-#clock{color:yellow}article{background:blue;border-block:1em solid cyan;height:17em;padding-left:4ch}
-</style><main><header><span>BOARD_TITLE</span></header><div id="clock"></div><div id="strip"></div><article></article></main>
+header span{display:inline-block;transform:scaleY(1.8)}
+#clock{color:yellow;display:flex;justify-content:space-between;padding:0 1ch}
+#conditions{text-align:center}
+article{background:blue;border-block:1em solid cyan;height:17em;padding-left:4ch}
+</style><main><header><span>BOARD_TITLE</span></header><div id="clock"><div id="date"></div><div id="time"></div></div><div id="strip"></div><div id="conditions"></div><article></article></main>
 <script>
-const [temp,groups,regular,periods,custom,hold,step]=DATASET,board=document.querySelector('article');
+const [weather,groups,regular,periods,custom,hold,step]=DATASET,board=document.querySelector('article');
 let start=Date.now(),previous=null;
 function show(){
  let d=new Date(),t=(d-start)/1000,h=d.getHours(),pad=n=>('0'+n).slice(-2);
- document.getElementById('clock').textContent=' '+d.toDateString().slice(0,10)+'  '+pad(h%12||12)+':'+pad(d.getMinutes())+(h<12?' AM ':' PM ')+temp;
+ document.getElementById('date').textContent=d.toDateString().slice(0,10).toUpperCase();
+ document.getElementById('time').textContent=(h%12||12)+':'+pad(d.getMinutes())+(h<12?' AM':' PM');
+ document.getElementById('conditions').textContent=weather[Math.floor(t/10)%weather.length];
  let live=groups.filter(a=>a[1]*1000>d),urgent=live.filter(a=>a[0]);
  let showing=urgent.length?urgent:live,active=[],parts=[];
  for(let a of showing){active.push(...a[3]);parts.push(a[2])}

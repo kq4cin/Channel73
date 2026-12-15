@@ -115,7 +115,12 @@ Postal lookups use [Zippopotam.us](https://www.zippopotam.us/). Coordinates
 and weather requests go to the [National Weather Service](https://www.weather.gov/documentation/services-web-api).
 Automatic mode checks active alerts every 60 seconds and updates observations
 and the two-day forecast every 15 minutes. The next four available NWS day/night
-periods precede the custom ticker. All active warnings and watches for a
+periods precede the custom ticker, each labeled with the selected location
+(or the station if no location was selected). The ticker appears between the
+date and clock and the conditions line, which alternates with wind when the
+observation includes it. Manual mode shows the configured fallback text.
+The clock shows hours and minutes and updates only when the minute changes.
+All active warnings and watches for a
 monitored zone or county replace regular cards and ticker text. Tornado
 warnings come first. Red cards and the ticker show NWS affected areas and
 the bulletin expiration in the server's time zone. Advisories do not take over.
